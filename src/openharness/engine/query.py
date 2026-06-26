@@ -751,7 +751,9 @@ async def run_query(
                     messages=messages,
                     system_prompt=context.system_prompt,
                     max_tokens=effective_max_tokens,
-                    tools=context.tool_registry.to_api_schema(),
+                    tools=context.tool_registry.to_api_schema(
+                        exclude_names=context.permission_checker.denied_tools
+                    ),
                     effort=context.effort,
                 )
             ):

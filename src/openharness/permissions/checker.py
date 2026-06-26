@@ -84,6 +84,11 @@ class PermissionChecker:
                     rule,
                 )
 
+    @property
+    def denied_tools(self) -> frozenset[str]:
+        """Return explicitly denied tool names."""
+        return frozenset(str(name) for name in self._settings.denied_tools if str(name))
+
     def evaluate(
         self,
         tool_name: str,

@@ -289,6 +289,66 @@ async def test_query_engine_retries_with_provider_completion_token_limit(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_query_engine_hides_denied_tools_from_model_schema_and_prompt(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_COORDINATOR_MODE", raising=False)
+    denied_tools = [
+        "ask_user_question",
+        "bash",
+        "read_file",
+        "grep",
+        "glob",
+        "delegate_to_expert",
+        "get_expert_status",
+        "send_to_expert",
+        "agent",
+        "send_message",
+        "task_output",
+        "skill",
+    ]
+    settings = Settings(
+        permission=PermissionSettings(
+            mode=PermissionMode.FULL_AUTO,
+            denied_tools=denied_tools,
+        )
+    )
+    system_prompt = build_runtime_system_prompt(
+        settings,
+        cwd=tmp_path,
+        include_project_memory=False,
+    )
+    client = RecordingApiClient()
+    engine = QueryEngine(
+        api_client=client,
+        tool_registry=create_default_tool_registry(),
+        permission_checker=PermissionChecker(settings.permission),
+        cwd=tmp_path,
+        model="claude-test",
+        system_prompt=system_prompt,
+    )
+
+    events = [event async for event in engine.submit_message("hello")]
+
+    request = client.requests[0]
+    tool_names = {tool["name"] for tool in request.tools}
+    assert not tool_names.intersection(denied_tools)
+    assert "web_fetch" in tool_names
+    assert isinstance(events[-1], AssistantTurnComplete)
+    for hidden_text in (
+        "read_file",
+        "grep",
+        "glob",
+        "delegate_to_expert",
+        "send_to_expert",
+        "get_expert_status",
+        "skill(name=",
+    ):
+        assert hidden_text not in request.system_prompt
+    assert "Bash" not in request.system_prompt
+    assert "# Available Skills" not in request.system_prompt
+    assert "# Delegation And Subagents" not in request.system_prompt
+
+
+@pytest.mark.asyncio
 async def test_query_engine_executes_tool_calls(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CODE_COORDINATOR_MODE", raising=False)
     sample = tmp_path / "hello.txt"

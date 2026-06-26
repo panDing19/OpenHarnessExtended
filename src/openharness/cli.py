@@ -446,7 +446,7 @@ def _build_dry_run_preview(
     mcp_servers = load_mcp_server_configs(settings, plugins)
     tool_registry = create_default_tool_registry()
     tool_schemas = []
-    for tool_schema in tool_registry.to_api_schema():
+    for tool_schema in tool_registry.to_api_schema(exclude_names=settings.permission.denied_tools):
         args_preview = _schema_argument_preview(tool_schema)
         tool_schemas.append(
             {

@@ -24,6 +24,9 @@ from openharness.prompts.system_prompt import build_system_prompt
 from openharness.skills.loader import load_skill_registry
 
 
+_LOCAL_AGENT_TOOLS = {"agent", "send_message", "task_output"}
+
+
 def _pf(settings: Settings, name: str) -> bool:
     """Return whether a named system-prompt section is enabled.
 
@@ -31,6 +34,38 @@ def _pf(settings: Settings, name: str) -> bool:
     ``prompt_fields`` config preserves the historical (all-sections) behaviour.
     """
     return bool(getattr(settings.prompt_fields, name, True))
+
+
+def _denied_tool_names(settings: Settings) -> set[str]:
+    """Return explicitly denied tool names as a normalized set."""
+    return {str(name) for name in settings.permission.denied_tools if str(name)}
+
+
+def _line_references_denied_tool(line: str, denied_tools: set[str]) -> bool:
+    markers: dict[str, tuple[str, ...]] = {
+        "bash": ("bash",),
+        "read_file": ("read_file",),
+        "write_file": ("write_file",),
+        "edit_file": ("edit_file",),
+        "glob": ("glob",),
+        "grep": ("grep",),
+        "delegate_to_expert": ("delegate_to_expert",),
+        "get_expert_status": ("get_expert_status",),
+        "send_to_expert": ("send_to_expert",),
+        "agent": ("agent(", " agent tool", "`agent`"),
+        "send_message": ("send_message",),
+        "task_output": ("task_output",),
+        "skill": ("skill(name=", "`skill`", " skill tool"),
+    }
+    lowered = line.lower()
+    return any(any(marker in lowered for marker in markers.get(tool, (tool,))) for tool in denied_tools)
+
+
+def _hide_denied_tool_prompt_lines(prompt: str, denied_tools: set[str]) -> str:
+    """Remove fixed guidance lines that name tools unavailable to the model."""
+    if not denied_tools:
+        return prompt
+    return "\n".join(line for line in prompt.splitlines() if not _line_references_denied_tool(line, denied_tools))
 
 
 def _build_mobile_apps_section(settings: Settings) -> str | None:
@@ -41,8 +76,7 @@ def _build_mobile_apps_section(settings: Settings) -> str | None:
     lines = [
         "# Mobile Phone Apps",
         "",
-        "The following apps are available on the connected mobile phone. "
-        "When operating the phone via the `mobile_gui` expert, refer to them by name:",
+        "The following apps are available on the connected mobile phone.",
         "",
     ]
     header_len = len(lines)
@@ -96,37 +130,53 @@ def _build_skills_section(
     return "\n".join(lines)
 
 
-def _build_delegation_section() -> str:
+def _build_delegation_section(denied_tools: set[str]) -> str | None:
     """Build a concise section describing delegation and worker usage."""
-    return "\n".join(
-        [
-            "# Delegation And Subagents",
-            "",
-            "OpenHarness can delegate background work with the `agent` tool.",
-            "Use it when the user explicitly asks for a subagent, background worker, or parallel investigation, "
-            "or when the task clearly benefits from splitting off a focused worker.",
-            "",
-            "Default pattern:",
-            '- Spawn with `agent(description=..., prompt=..., subagent_type=\"worker\")`.',
-            "- Inspect running or recorded workers with `/agents`.",
-            "- Inspect one worker in detail with `/agents show TASK_ID`.",
-            "- Send follow-up instructions with `send_message(task_id=..., message=...)`.",
-            "- Read worker output with `task_output(task_id=...)`.",
-            "",
-            "OpenHarness can also dispatch expert workers, running in background, with the `delegate_to_expert` tool "
-            "to resolve (sub-)tasks requiring particular expertise or extra execution capabilities.",
-            "Typical use cases:",
-            '- Operating an external device/app, e.g. `expert_type=\"mobile_gui\"` for mobile phone.',
-            "- Operating a software/app without CLI interfaces, where GUI interactions are required.",
-            "",
-            "Default pattern:",
-            "- Spawn an expert worker with `delegate_to_expert(expert_type=..., task=...)`.",
-            "- Get expert status, including detailed progress and outputs, with `get_expert_status(expert_id=...)`.",
-            "- During the execution, if there are any follow-up instructions, send them with `send_to_expert(expert_id=..., message_type=..., text=...)`.",
-            "",
-            "Prefer a normal direct answer for simple tasks. Use subagents only when they materially help.",
-        ]
-    )
+    lines = ["# Delegation And Subagents", ""]
+
+    if "agent" not in denied_tools:
+        lines.extend(
+            [
+                "OpenHarness can delegate background work with the `agent` tool.",
+                "Use it when the user explicitly asks for a subagent, background worker, or parallel investigation, "
+                "or when the task clearly benefits from splitting off a focused worker.",
+                "",
+                "Default pattern:",
+                '- Spawn with `agent(description=..., prompt=..., subagent_type=\"worker\")`.',
+                "- Inspect running or recorded workers with `/agents`.",
+                "- Inspect one worker in detail with `/agents show TASK_ID`.",
+            ]
+        )
+        if "send_message" not in denied_tools:
+            lines.append("- Send follow-up instructions with `send_message(task_id=..., message=...)`.")
+        if "task_output" not in denied_tools:
+            lines.append("- Read worker output with `task_output(task_id=...)`.")
+        lines.append("")
+
+    if "delegate_to_expert" not in denied_tools:
+        lines.extend(
+            [
+                "OpenHarness can also dispatch expert workers, running in background, with the `delegate_to_expert` tool "
+                "to resolve (sub-)tasks requiring particular expertise or extra execution capabilities.",
+                "Typical use cases:",
+                '- Operating an external device/app, e.g. `expert_type=\"mobile_gui\"` for mobile phone.',
+                "- Operating a software/app without CLI interfaces, where GUI interactions are required.",
+                "",
+                "Default pattern:",
+                "- Spawn an expert worker with `delegate_to_expert(expert_type=..., task=...)`.",
+            ]
+        )
+        if "get_expert_status" not in denied_tools:
+            lines.append("- Get expert status, including detailed progress and outputs, with `get_expert_status(expert_id=...)`.")
+        if "send_to_expert" not in denied_tools:
+            lines.append("- During the execution, if there are any follow-up instructions, send them with `send_to_expert(expert_id=..., message_type=..., text=...)`.")
+        lines.append("")
+
+    if "agent" in denied_tools and "delegate_to_expert" in denied_tools:
+        return None
+
+    lines.append("Prefer a normal direct answer for simple tasks. Use subagents only when they materially help.")
+    return "\n".join(lines)
 
 
 def _build_permission_mode_section(settings: Settings) -> str:
@@ -161,6 +211,7 @@ def build_runtime_system_prompt(
     include_project_memory: bool = True,
 ) -> str:
     """Build the runtime system prompt with project instructions and memory."""
+    denied_tools = _denied_tool_names(settings)
     if is_coordinator_mode():
         sections = [get_coordinator_system_prompt()]
     else:
@@ -171,8 +222,11 @@ def build_runtime_system_prompt(
         include_env = _pf(settings, "environment")
         custom = settings.system_prompt
         sections = [
-            build_system_prompt(
-                custom_prompt=custom, env=env, include_environment=include_env
+            _hide_denied_tool_prompt_lines(
+                build_system_prompt(
+                    custom_prompt=custom, env=env, include_environment=include_env
+                ),
+                denied_tools,
             )
         ]
 
@@ -191,17 +245,21 @@ def build_runtime_system_prompt(
             "Adjust depth and iteration count to match these settings while still completing the task."
         )
 
-    skills_section = _build_skills_section(
-        cwd,
-        extra_skill_dirs=extra_skill_dirs,
-        extra_plugin_roots=extra_plugin_roots,
-        settings=settings,
-    )
+    skills_section = None
+    if "skill" not in denied_tools:
+        skills_section = _build_skills_section(
+            cwd,
+            extra_skill_dirs=extra_skill_dirs,
+            extra_plugin_roots=extra_plugin_roots,
+            settings=settings,
+        )
     if skills_section and not is_coordinator_mode() and _pf(settings, "available_skills"):
         sections.append(skills_section)
 
     if not is_coordinator_mode() and _pf(settings, "delegation_and_subagents"):
-        sections.append(_build_delegation_section())
+        delegation_section = _build_delegation_section(denied_tools)
+        if delegation_section:
+            sections.append(delegation_section)
 
     mobile_apps_section = _build_mobile_apps_section(settings)
     if mobile_apps_section and _pf(settings, "mobile_phone_apps"):
